@@ -53,7 +53,7 @@ def main(repo_dir):
                 "git",
                 "config",
                 "credential.helper",
-                '!f() { echo "username=git"; echo "password=${GITHUB_TOKEN}"; }; f',
+                '!f() { echo "username=x-access-token"; echo "password=${GITHUB_TOKEN}"; }; f',
             ],
             capture_output=True,
             cwd=current_repo_dir,

@@ -42,6 +42,29 @@ By design, training runs for a **fixed 5-minute time budget** (wall clock, exclu
 
 **Requirements:** A Google Cloud TPU VM or Google Colab TPU runtime (Python 3.11+). For automated notebook orchestration, you will also need a GitHub account, a GitHub Personal Access Token (for PRs), and a Gemini API key.
 
+### Required Assets (for `notebook_runner.ipynb`)
+
+Before running the autonomous notebook workflow, make sure you have the following tokens ready:
+
+1. **GitHub Personal Access Token (PAT)** (used to push experiment branches and open Pull Requests):
+   - Go to your GitHub [**Personal Access Tokens (Fine-grained)**](https://github.com/settings/personal-access-tokens/new) (or [**Tokens (classic)**](https://github.com/settings/tokens/new)) settings.
+   - **If using a Fine-grained token**:
+     - Select the target repository (your fork/clone of `autoresearch_torchTPU`) under **Repository access**.
+     - Under **Repository permissions**, grant **Contents** (`Read and write`) and **Pull requests** (`Read and write`).
+   - **If using a Classic token**:
+     - Select the **`repo`** scope (Full control of private/public repositories).
+   - Click **Generate token** and copy your token (starts with `ghp_` or `github_pat_`).
+
+2. **Gemini API Key** (supports both **Google AI Studio** and **Vertex AI**):
+   - **Option A — Google AI Studio**:
+     1. Go to [Google AI Studio — API Keys](https://aistudio.google.com/app/apikey).
+     2. Click **Create API key**, select or create a project, and copy the generated key.
+     3. In `notebook_runner.ipynb`, keep `USE_VERTEXAI = False`.
+   - **Option B — Google Cloud Vertex AI**:
+     1. Go to [Vertex AI Studio](https://console.cloud.google.com/vertex-ai/studio) (or [Vertex AI Express Mode](https://cloud.google.com/vertex-ai/generative-ai/docs/start/express-mode/overview) / **APIs & Services > Credentials** in the Google Cloud Console).
+     2. In Vertex AI Studio, click **Get API key** (or go to **APIs & Services > Credentials > Create credentials > API key** in a project with the **Vertex AI API** enabled) and copy your key.
+     3. In `notebook_runner.ipynb`, set `USE_VERTEXAI = True`.
+
 ### Option 1: Running via `notebook_runner.ipynb` (Colab TPU)
 1. Open `notebook_runner.ipynb` in Google Colab.
 2. Select a TPU runtime (`Runtime > Change runtime type > Hardware accelerator > TPU`).

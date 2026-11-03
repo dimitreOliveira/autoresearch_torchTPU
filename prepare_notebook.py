@@ -25,6 +25,8 @@ def main(repo_dir):
             ".",
             "--extra-index-url",
             "https://download.pytorch.org/whl/cpu",
+            "--index-strategy",
+            "unsafe-best-match",
         ],
         cwd=current_repo_dir,
         check=True,

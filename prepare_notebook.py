@@ -38,11 +38,13 @@ def main(repo_dir):
         ["git", "config", "user.email", "autoresearch@colab"],
         capture_output=True,
         cwd=current_repo_dir,
+        check=False,
     )
     subprocess.run(
         ["git", "config", "user.name", "AutoResearch Bot"],
         capture_output=True,
         cwd=current_repo_dir,
+        check=False,
     )
 
     # Use GITHUB_TOKEN from current environment if it exists
@@ -59,6 +61,7 @@ def main(repo_dir):
             ],
             capture_output=True,
             cwd=current_repo_dir,
+            check=False,
         )
     else:
         print("Skipping GitHub authentication setup (no token provided).")

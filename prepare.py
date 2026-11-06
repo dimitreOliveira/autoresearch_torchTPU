@@ -259,7 +259,7 @@ class Tokenizer:
                 for row in ids:
                     row.insert(0, prepend_id)
         else:
-            raise ValueError(f"Invalid input type: {type(text)}")
+            raise TypeError(f"Invalid input type: {type(text)}")
         return ids
 
     def decode(self, ids):
@@ -430,4 +430,3 @@ if __name__ == "__main__":
     train_tokenizer()
     print()
     print("Done! Ready to train.")
-

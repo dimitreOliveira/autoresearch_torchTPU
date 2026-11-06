@@ -80,7 +80,7 @@ class CausalSelfAttention(nn.Module):
         )
 
     def forward(self, x, ve, cos_sin, window_size):
-        B, T, C = x.size()
+        B, T, _C = x.size()
         q = self.c_q(x).view(B, T, self.n_head, self.head_dim)
         k = self.c_k(x).view(B, T, self.n_kv_head, self.head_dim)
         v = self.c_v(x).view(B, T, self.n_kv_head, self.head_dim)
@@ -291,59 +291,59 @@ class GPT(nn.Module):
         dmodel_lr_scale = (model_dim / 768) ** -0.5
         print(f"Scaling AdamW LRs by 1/sqrt({model_dim}/768) = {dmodel_lr_scale:.6f}")
         param_groups = [
-            dict(
-                kind="adamw",
-                params=lm_head_params,
-                lr=unembedding_lr * dmodel_lr_scale,
-                betas=adam_betas,
-                eps=1e-10,
-                weight_decay=0.0,
-            ),
-            dict(
-                kind="adamw",
-                params=embedding_params,
-                lr=embedding_lr * dmodel_lr_scale,
-                betas=adam_betas,
-                eps=1e-10,
-                weight_decay=0.0,
-            ),
-            dict(
-                kind="adamw",
-                params=value_embeds_params,
-                lr=embedding_lr * dmodel_lr_scale,
-                betas=adam_betas,
-                eps=1e-10,
-                weight_decay=0.0,
-            ),
-            dict(
-                kind="adamw",
-                params=resid_params,
-                lr=scalar_lr * 0.01,
-                betas=adam_betas,
-                eps=1e-10,
-                weight_decay=0.0,
-            ),
-            dict(
-                kind="adamw",
-                params=x0_params,
-                lr=scalar_lr,
-                betas=(0.96, 0.95),
-                eps=1e-10,
-                weight_decay=0.0,
-            ),
+            {
+                "kind": "adamw",
+                "params": lm_head_params,
+                "lr": unembedding_lr * dmodel_lr_scale,
+                "betas": adam_betas,
+                "eps": 1e-10,
+                "weight_decay": 0.0,
+            },
+            {
+                "kind": "adamw",
+                "params": embedding_params,
+                "lr": embedding_lr * dmodel_lr_scale,
+                "betas": adam_betas,
+                "eps": 1e-10,
+                "weight_decay": 0.0,
+            },
+            {
+                "kind": "adamw",
+                "params": value_embeds_params,
+                "lr": embedding_lr * dmodel_lr_scale,
+                "betas": adam_betas,
+                "eps": 1e-10,
+                "weight_decay": 0.0,
+            },
+            {
+                "kind": "adamw",
+                "params": resid_params,
+                "lr": scalar_lr * 0.01,
+                "betas": adam_betas,
+                "eps": 1e-10,
+                "weight_decay": 0.0,
+            },
+            {
+                "kind": "adamw",
+                "params": x0_params,
+                "lr": scalar_lr,
+                "betas": (0.96, 0.95),
+                "eps": 1e-10,
+                "weight_decay": 0.0,
+            },
         ]
         for shape in sorted({p.shape for p in matrix_params}):
             group_params = [p for p in matrix_params if p.shape == shape]
             param_groups.append(
-                dict(
-                    kind="muon",
-                    params=group_params,
-                    lr=matrix_lr,
-                    momentum=0.95,
-                    ns_steps=5,
-                    beta2=0.95,
-                    weight_decay=weight_decay,
-                )
+                {
+                    "kind": "muon",
+                    "params": group_params,
+                    "lr": matrix_lr,
+                    "momentum": 0.95,
+                    "ns_steps": 5,
+                    "beta2": 0.95,
+                    "weight_decay": weight_decay,
+                }
             )
         optimizer = MuonAdamW(param_groups)
         for group in optimizer.param_groups:
@@ -351,7 +351,7 @@ class GPT(nn.Module):
         return optimizer
 
     def forward(self, idx, targets=None, reduction="mean"):
-        B, T = idx.size()
+        _B, T = idx.size()
         assert T <= self.cos.size(1)
         cos_sin = self.cos[:, :T], self.sin[:, :T]
 
@@ -580,8 +580,10 @@ try:
         print(
             f"Warning: Unknown TPU type '{tpu_accel_type}', defaulting to TPU v5e peak flops."
         )
-except Exception:
-    pass
+except OSError as e:
+    print(
+        f"Warning: Failed to detect TPU type ({e}), defaulting to TPU v5e peak flops."
+    )
 
 # ---------------------------------------------------------------------------
 # Setup: tokenizer, model, optimizer, dataloader
@@ -727,7 +729,9 @@ while True:
     debiased_smooth_loss = smooth_train_loss / (1 - ema_beta ** (step + 1))
     pct_done = 100 * progress
     tok_per_sec = int(TOTAL_BATCH_SIZE / dt) if dt > 0 else 0
-    mfu = 100 * num_flops_per_token * TOTAL_BATCH_SIZE / dt / PEAK_FLOPS if dt > 0 else 0
+    mfu = (
+        100 * num_flops_per_token * TOTAL_BATCH_SIZE / dt / PEAK_FLOPS if dt > 0 else 0
+    )
     remaining = max(0, TIME_BUDGET - total_training_time)
 
     print(
@@ -786,4 +790,3 @@ print(f"total_tokens_M:   {total_tokens / 1e6:.1f}")
 print(f"num_steps:        {step}")
 print(f"num_params_M:     {num_params / 1e6:.1f}")
 print(f"depth:            {DEPTH}")
-

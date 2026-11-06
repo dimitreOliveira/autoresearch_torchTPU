@@ -1,7 +1,5 @@
 # autoresearch_torchTPU
 
-![teaser](progress.png)
-
 *One day, frontier AI research used to be done by meat computers in between eating, sleeping, having other fun, and synchronizing once in a while using sound wave interconnect in the ritual of "group meeting". That era is long gone. Research is now entirely the domain of autonomous swarms of AI agents running across compute cluster megastructures in the skies. The agents claim that we are now in the 10,205th generation of the code base, in any case no one could tell if that's right or wrong as the "code" is now a self-modifying binary that has grown beyond human comprehension. This repo is the story of how it all began. -@karpathy, March 2026*.
 
 The idea: give an AI agent a small but real LLM training setup and let it experiment autonomously overnight. It modifies the code, trains for 5 minutes, checks if the result improved, keeps or discards, and repeats. You wake up in the morning to a log of experiments and (hopefully) a better model. The training code here is a simplified single-accelerator implementation of [nanochat](https://github.com/karpathy/nanochat). The core idea is that you're not touching any of the Python files like you normally would as a researcher. Instead, you are programming the `program.md` Markdown file that provides context to the AI agents and sets up your autonomous research org.
@@ -28,10 +26,9 @@ This repository unifies the codebase back into a **single PyTorch script (`train
 
 ## How it works
 
-The repo is deliberately kept small and revolves around these core files:
+The repo is deliberately kept small and revolves around four core files:
 
-- **`notebook_runner.ipynb`** — the central orchestrator notebook meant to be run on a Colab TPU or Cloud TPU VM. It automates the LLM API calls, handles the experiment execution loop, and manages creating automated Pull Requests.
-- **`prepare_notebook.py`** — a utility script used by the notebook to prepare the environment (installs dependencies with `torch_tpu` via `uv` and configures Git credentials).
+- **`notebook_runner.ipynb`** — the self-contained orchestrator notebook meant to be run on a Colab TPU or Cloud TPU VM. It sets up the environment, automates the Gemini API calls, runs the experiment loop, creates automated Pull Requests, and plots the results.
 - **`prepare.py`** — fixed constants, one-time data prep (downloads training data, trains a BPE tokenizer), and runtime utilities (dataloader, evaluation). Not modified.
 - **`train.py`** — the single file the agent edits. Contains the full GPT model, `MuonAdamW` optimizer, and training loop targeting TPU via `torch_tpu`. **This file is edited and iterated on by the agent**.
 - **`program.md`** — baseline instructions for one agent. Point your agent here and let it go. **This file is edited and iterated on by the human**.
@@ -44,35 +41,17 @@ By design, training runs for a **fixed 5-minute time budget** (wall clock, exclu
 
 ### Required Assets (for `notebook_runner.ipynb`)
 
-Before running the autonomous notebook workflow, make sure you have the following tokens ready:
-
-1. **GitHub Personal Access Token (PAT)** (used to push experiment branches and open Pull Requests):
-   - Go to your GitHub [**Personal Access Tokens (Fine-grained)**](https://github.com/settings/personal-access-tokens/new) (or [**Tokens (classic)**](https://github.com/settings/tokens/new)) settings.
-   - **If using a Fine-grained token**:
-     - Select the target repository (your fork/clone of `autoresearch_torchTPU`) under **Repository access**.
-     - Under **Repository permissions**, grant **Contents** (`Read and write`) and **Pull requests** (`Read and write`).
-   - **If using a Classic token**:
-     - Select the **`repo`** scope (Full control of private/public repositories).
-   - Click **Generate token** and copy your token (starts with `ghp_` or `github_pat_`).
-
-2. **Gemini API Key** (supports both **Google AI Studio** and **Vertex AI**):
-   - **Option A — Google AI Studio**:
-     1. Go to [Google AI Studio — API Keys](https://aistudio.google.com/app/apikey).
-     2. Click **Create API key**, select or create a project, and copy the generated key.
-     3. In `notebook_runner.ipynb`, keep `USE_VERTEXAI = False`.
-   - **Option B — Google Cloud Vertex AI**:
-     1. Go to [Vertex AI Studio](https://console.cloud.google.com/vertex-ai/studio) (or [Vertex AI Express Mode](https://cloud.google.com/vertex-ai/generative-ai/docs/start/express-mode/overview) / **APIs & Services > Credentials** in the Google Cloud Console).
-     2. In Vertex AI Studio, click **Get API key** (or go to **APIs & Services > Credentials > Create credentials > API key** in a project with the **Vertex AI API** enabled) and copy your key.
-     3. In `notebook_runner.ipynb`, set `USE_VERTEXAI = True`.
+1. **GitHub Personal Access Token (PAT)**: Create a [Fine-grained token](https://github.com/settings/personal-access-tokens/new) (with `Contents` and `Pull requests` read/write permissions on your fork) or a [Classic token](https://github.com/settings/tokens/new) (with `repo` scope).
+2. **Gemini API Key**: Create an API key in [Google AI Studio](https://aistudio.google.com/app/apikey) (`USE_VERTEXAI = False`) or [Google Cloud Vertex AI Studio](https://console.cloud.google.com/vertex-ai/studio) (`USE_VERTEXAI = True`).
 
 ### Option 1: Running via `notebook_runner.ipynb` (Colab TPU)
 1. Open `notebook_runner.ipynb` in Google Colab.
 2. Select a TPU runtime (`Runtime > Change runtime type > Hardware accelerator > TPU`).
 3. Run the notebook cells. It will prompt you for your Gemini API Key and GitHub Personal Access Token, then sequentially:
-   - Clone the repository and install dependencies with `torch_tpu` (`prepare_notebook.py`).
+   - Clone the repository, install dependencies with `torch_tpu`, and configure Git credentials.
    - Download the training data and build the tokenizer (`prepare.py`).
    - Run the baseline and call Gemini in an autonomous loop to modify `train.py` based on `program.md`.
-   - Commit kept improvements and open a Pull Request automatically.
+   - Commit kept improvements, open a Pull Request automatically, and plot experiment progress.
 
 ### Option 2: Running Directly on a Cloud TPU VM
 ```bash
@@ -89,12 +68,10 @@ uv run train.py
 ## Project structure
 
 ```
-notebook_runner.ipynb — central orchestrator for Colab / TPU notebooks
-prepare_notebook.py   — sets up the TorchTPU environment and Git PR workflow
+notebook_runner.ipynb — self-contained orchestrator and analysis notebook for Colab / TPU
 prepare.py            — constants, data prep + runtime utilities (do not modify)
 train.py              — model, optimizer, training loop using TorchTPU (agent modifies this)
 program.md            — agent instructions
-analysis.ipynb        — experiment results analysis and plotting
 pyproject.toml        — dependencies
 ```
 

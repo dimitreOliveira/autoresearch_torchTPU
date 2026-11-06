@@ -242,28 +242,12 @@ class Tokenizer:
     def get_bos_token_id(self):
         return self.bos_token_id
 
-    def encode(self, text, prepend=None, num_threads=8):
+    def encode(self, texts, prepend=None, num_threads=8):
+        ids = self.enc.encode_ordinary_batch(texts, num_threads=num_threads)
         if prepend is not None:
-            prepend_id = (
-                prepend
-                if isinstance(prepend, int)
-                else self.enc.encode_single_token(prepend)
-            )
-        if isinstance(text, str):
-            ids = self.enc.encode_ordinary(text)
-            if prepend is not None:
-                ids.insert(0, prepend_id)
-        elif isinstance(text, list):
-            ids = self.enc.encode_ordinary_batch(text, num_threads=num_threads)
-            if prepend is not None:
-                for row in ids:
-                    row.insert(0, prepend_id)
-        else:
-            raise TypeError(f"Invalid input type: {type(text)}")
+            for row in ids:
+                row.insert(0, prepend)
         return ids
-
-    def decode(self, ids):
-        return self.enc.decode(ids)
 
 
 def get_token_bytes(device="cpu"):
@@ -317,9 +301,6 @@ def make_dataloader(tokenizer, B, T, split, buffer_size=1000, device="tpu"):
 
     # Pre-allocate standalone contiguous (B, T) buffers (storage offset 0 for TorchTPU compile compatibility)
     row_buffer = torch.empty((B, row_capacity), dtype=torch.long)
-    pin_mem = torch.cuda.is_available() and str(device).startswith("cuda")
-    cpu_inputs = torch.empty((B, T), dtype=torch.long, pin_memory=pin_mem)
-    cpu_targets = torch.empty((B, T), dtype=torch.long, pin_memory=pin_mem)
     inputs = torch.empty((B, T), dtype=torch.long, device=device)
     targets = torch.empty((B, T), dtype=torch.long, device=device)
 
@@ -358,10 +339,8 @@ def make_dataloader(tokenizer, B, T, split, buffer_size=1000, device="tpu"):
                     )
                     pos += remaining
 
-        cpu_inputs.copy_(row_buffer[:, :-1])
-        cpu_targets.copy_(row_buffer[:, 1:])
-        inputs.copy_(cpu_inputs, non_blocking=True)
-        targets.copy_(cpu_targets, non_blocking=True)
+        inputs.copy_(row_buffer[:, :-1], non_blocking=True)
+        targets.copy_(row_buffer[:, 1:], non_blocking=True)
         yield inputs, targets, epoch
 
 

@@ -5,17 +5,21 @@ description = "Autonomous pretraining research swarm on TPU with TorchTPU"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "codespell>=2.4.3",
     "google-genai>=2.34.0",
     "matplotlib>=3.10.8",
     "pandas>=3.0.2",
     "pyarrow>=26.0.0",
     "requests>=2.34.2",
-    "ruff>=0.17.3",
     "rustbpe>=0.1.0",
     "tiktoken>=0.14.0",
     "torch>=2.15.0",
     "torch_tpu>=0.2.0; sys_platform == 'linux'",
+]
+
+[dependency-groups]
+dev = [
+    "codespell>=2.4.3",
+    "ruff>=0.17.3",
 ]
 
 [[tool.uv.index]]
@@ -26,6 +30,5 @@ explicit = true
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
 
-[tool.setuptools]
-packages = []
-py-modules = []
+[tool.uv]
+package = false

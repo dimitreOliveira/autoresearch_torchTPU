@@ -4,7 +4,6 @@ Cherry-picked and simplified from nanochat.
 Usage: uv run train.py
 """
 
-import gc
 import math
 import os
 import sys
@@ -23,7 +22,6 @@ from prepare import MAX_SEQ_LEN, TIME_BUDGET, Tokenizer, evaluate_bpb, make_data
 # ---------------------------------------------------------------------------
 
 os.environ.setdefault("TORCH_TPU_DEFER_AND_FUSE", "1")
-os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
 # ---------------------------------------------------------------------------
 # GPT Model
@@ -32,7 +30,7 @@ os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
 
 @dataclass
 class GPTConfig:
-    sequence_len: int = 2048
+    sequence_len: int = MAX_SEQ_LEN
     vocab_size: int = 32768
     n_layer: int = 12
     n_head: int = 6
@@ -102,11 +100,11 @@ class CausalSelfAttention(nn.Module):
         v = v.transpose(1, 2)
 
         # Use explicitly constructed sliding window if we have a short window
-        if window_size is not None and window_size[0] >= 0 and window_size[0] < T:
+        if window_size < T:
             # sliding window masked SDPA
             mask = torch.ones(T, T, dtype=torch.bool, device=x.device)
             mask = torch.tril(mask)
-            mask = torch.triu(mask, diagonal=1 - window_size[0])
+            mask = torch.triu(mask, diagonal=1 - window_size)
             y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask)
         else:
             # standard causal SDPA
@@ -167,8 +165,7 @@ class GPT(nn.Module):
             }
         )
         # Rotary embeddings
-        self.rotary_seq_len = config.sequence_len * 10
-        cos, sin = self._precompute_rotary_embeddings(self.rotary_seq_len, head_dim)
+        cos, sin = self._precompute_rotary_embeddings(config.sequence_len, head_dim)
         self.register_buffer("cos", cos, persistent=False)
         self.register_buffer("sin", sin, persistent=False)
 
@@ -197,10 +194,6 @@ class GPT(nn.Module):
         for block in self.transformer.h:
             if block.attn.ve_gate is not None:
                 torch.nn.init.zeros_(block.attn.ve_gate.weight)
-        # Rotary embeddings
-        head_dim = self.config.n_embd // self.config.n_head
-        cos, sin = self._precompute_rotary_embeddings(self.rotary_seq_len, head_dim)
-        self.cos, self.sin = cos, sin
 
     def _precompute_rotary_embeddings(self, seq_len, head_dim, base=10000, device=None):
         if device is None:
@@ -219,12 +212,11 @@ class GPT(nn.Module):
         assert all(c in "SL" for c in pattern)
         long_window = config.sequence_len
         short_window = long_window // 2
-        char_to_window = {"L": (long_window, 0), "S": (short_window, 0)}
-        window_sizes = []
-        for layer_idx in range(config.n_layer):
-            char = pattern[layer_idx % len(pattern)]
-            window_sizes.append(char_to_window[char])
-        window_sizes[-1] = (long_window, 0)
+        char_to_window = {"L": long_window, "S": short_window}
+        window_sizes = [
+            char_to_window[pattern[i % len(pattern)]] for i in range(config.n_layer)
+        ]
+        window_sizes[-1] = long_window
         return window_sizes
 
     def estimate_flops(self):
@@ -240,28 +232,8 @@ class GPT(nn.Module):
         h = self.config.n_head
         q = self.config.n_embd // self.config.n_head
         t = self.config.sequence_len
-        attn_flops = 0
-        for window_size in self.window_sizes:
-            window = window_size[0]
-            effective_seq = t if window < 0 else min(window, t)
-            attn_flops += 12 * h * q * effective_seq
+        attn_flops = sum(12 * h * q * min(w, t) for w in self.window_sizes)
         return 6 * (nparams - nparams_exclude) + attn_flops
-
-    def num_scaling_params(self):
-        wte = sum(p.numel() for p in self.transformer.wte.parameters())
-        value_embeds = sum(p.numel() for p in self.value_embeds.parameters())
-        lm_head = sum(p.numel() for p in self.lm_head.parameters())
-        transformer_matrices = sum(p.numel() for p in self.transformer.h.parameters())
-        scalars = self.resid_lambdas.numel() + self.x0_lambdas.numel()
-        total = wte + value_embeds + lm_head + transformer_matrices + scalars
-        return {
-            "wte": wte,
-            "value_embeds": value_embeds,
-            "lm_head": lm_head,
-            "transformer_matrices": transformer_matrices,
-            "scalars": scalars,
-            "total": total,
-        }
 
     def setup_optimizer(
         self,
@@ -551,7 +523,6 @@ WARMDOWN_RATIO = 0.5  # fraction of time budget for LR warmdown
 FINAL_LR_FRAC = 0.0  # final LR as fraction of initial
 
 # Model size
-SEQUENCE_LEN = 2048
 DEPTH = 8  # number of transformer layers
 DEVICE_BATCH_SIZE = 16  # per-device batch size (reduce if OOM)
 EVAL_BATCH_SIZE = 16
@@ -559,31 +530,21 @@ DTYPE = torch.bfloat16
 
 # TPU hardware detection and peak FLOPS configuration
 PEAK_FLOPS = 197.0e12  # Default to TPU v5e
-
-try:
-    tpu_env = os.environ.get("TPU_NAME", "")
-    tpu_accel_type = os.environ.get("TPU_ACCELERATOR_TYPE", "")
-
-    if "v6e" in tpu_accel_type or "v6e" in tpu_env:
-        PEAK_FLOPS = 918.0e12
-        print("Detected TPU v6e (Trillium)")
-    elif "v5p" in tpu_accel_type or "v5p" in tpu_env:
-        PEAK_FLOPS = 459.0e12
-        print("Detected TPU v5p")
-    elif "v5e" in tpu_accel_type or "v5e" in tpu_env:
-        PEAK_FLOPS = 197.0e12
-        print("Detected TPU v5e")
-    elif "v2" in tpu_accel_type or "v2" in tpu_env:
-        PEAK_FLOPS = 45.0e12
-        print("Detected TPU v2")
-    else:
-        print(
-            f"Warning: Unknown TPU type '{tpu_accel_type}', defaulting to TPU v5e peak flops."
-        )
-except OSError as e:
-    print(
-        f"Warning: Failed to detect TPU type ({e}), defaulting to TPU v5e peak flops."
-    )
+tpu_info = (
+    f"{os.environ.get('TPU_ACCELERATOR_TYPE', '')} {os.environ.get('TPU_NAME', '')}"
+)
+for tpu_gen, flops in [
+    ("v6e", 918.0e12),
+    ("v5p", 459.0e12),
+    ("v5e", 197.0e12),
+    ("v2", 45.0e12),
+]:
+    if tpu_gen in tpu_info:
+        PEAK_FLOPS = flops
+        print(f"Detected TPU {tpu_gen}")
+        break
+else:
+    print("Warning: Unknown TPU type, defaulting to TPU v5e peak flops.")
 
 # ---------------------------------------------------------------------------
 # Setup: tokenizer, model, optimizer, dataloader
@@ -605,7 +566,7 @@ def build_model_config(depth):
     model_dim = ((base_dim + HEAD_DIM - 1) // HEAD_DIM) * HEAD_DIM
     num_heads = model_dim // HEAD_DIM
     return GPTConfig(
-        sequence_len=SEQUENCE_LEN,
+        sequence_len=MAX_SEQ_LEN,
         vocab_size=vocab_size,
         n_layer=depth,
         n_head=num_heads,
@@ -622,15 +583,12 @@ model = GPT(config)
 model.init_weights()
 model.to(device)
 
-param_counts = model.num_scaling_params()
-print("Parameter counts:")
-for key, value in param_counts.items():
-    print(f"  {key:24s}: {value:,}")
-num_params = param_counts["total"]
+num_params = sum(p.numel() for p in model.parameters())
+print(f"Number of parameters: {num_params:,}")
 num_flops_per_token = model.estimate_flops()
 print(f"Estimated FLOPs per token: {num_flops_per_token:e}")
 
-tokens_per_fwdbwd = DEVICE_BATCH_SIZE * SEQUENCE_LEN
+tokens_per_fwdbwd = DEVICE_BATCH_SIZE * MAX_SEQ_LEN
 assert TOTAL_BATCH_SIZE % tokens_per_fwdbwd == 0
 grad_accum_steps = TOTAL_BATCH_SIZE // tokens_per_fwdbwd
 
@@ -646,7 +604,7 @@ optimizer = model.setup_optimizer(
 model = torch.compile(model, backend="tpu", dynamic=False)
 
 train_loader = make_dataloader(
-    tokenizer, DEVICE_BATCH_SIZE, SEQUENCE_LEN, "train", device=device
+    tokenizer, DEVICE_BATCH_SIZE, MAX_SEQ_LEN, "train", device=device
 )
 x, y, epoch = next(train_loader)  # prefetch first batch
 
@@ -679,7 +637,6 @@ def get_weight_decay(progress):
 # Training loop
 # ---------------------------------------------------------------------------
 
-t_start_training = time.time()
 smooth_train_loss = 0
 total_training_time = 0
 step = 0
@@ -740,14 +697,6 @@ while True:
         flush=True,
     )
 
-    # GC management (Python's GC causes ~500ms stalls)
-    if step == 0:
-        gc.collect()
-        gc.freeze()
-        gc.disable()
-    elif (step + 1) % 5000 == 0:
-        gc.collect()
-
     step += 1
 
     # Time's up — but only stop after warmup steps so we don't count compilation
@@ -767,7 +716,6 @@ with autocast_ctx:
 
 # Final summary
 t_end = time.time()
-startup_time = t_start_training - t_start
 steady_state_mfu = (
     100
     * num_flops_per_token

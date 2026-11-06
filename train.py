@@ -36,7 +36,7 @@ class GPTConfig:
     n_head: int = 6
     n_kv_head: int = 6
     n_embd: int = 768
-    window_pattern: str = "SSSL"
+    window_pattern: str = "L"
 
 
 def norm(x):
@@ -508,10 +508,10 @@ class MuonAdamW(torch.optim.Optimizer):
 # Model architecture
 ASPECT_RATIO = 64  # model_dim = depth * ASPECT_RATIO
 HEAD_DIM = 128  # target head dimension for attention
-WINDOW_PATTERN = "SSSL"  # sliding window pattern: L=full, S=half context
+WINDOW_PATTERN = "L"  # sliding window pattern: L=full, S=half context
 
 # Optimization
-TOTAL_BATCH_SIZE = 2**19  # ~524K tokens per optimizer step
+TOTAL_BATCH_SIZE = 2**17  # ~131K tokens per optimizer step
 EMBEDDING_LR = 0.6  # learning rate for token embeddings (Adam)
 UNEMBEDDING_LR = 0.004  # learning rate for lm_head (Adam)
 MATRIX_LR = 0.04  # learning rate for matrix parameters (Muon)

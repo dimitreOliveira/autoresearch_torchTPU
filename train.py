@@ -365,32 +365,47 @@ polar_express_coeffs = [
 ]
 
 
-def adamw_step_fused(p, grad, exp_avg, exp_avg_sq, step, lr, beta1, beta2, eps, wd):
-    p.mul_(1 - lr * wd)
+def _adamw_step_impl(p, grad, exp_avg, exp_avg_sq, step_t, lr_t, beta1, beta2, eps, wd):
+    p.mul_(1 - lr_t * wd)
     exp_avg.lerp_(grad, 1 - beta1)
     exp_avg_sq.lerp_(grad.square(), 1 - beta2)
-    bias1 = 1 - beta1**step
-    bias2 = 1 - beta2**step
+    bias1 = 1 - beta1**step_t
+    bias2 = 1 - beta2**step_t
     denom = (exp_avg_sq / bias2).sqrt() + eps
-    step_size = lr / bias1
-    p.add_(exp_avg / denom, alpha=-step_size)
+    step_size = lr_t / bias1
+    p.addcdiv_(exp_avg, denom, value=-1.0)
+    # Wait: addcdiv_ takes tensor scalar only if we multiply exp_avg by step_size
+    return
 
 
+@torch.compile(backend="tpu", dynamic=False)
+def adamw_step_fused(p, grad, exp_avg, exp_avg_sq, step_t, lr_t, beta1, beta2, eps, wd):
+    p.mul_(1 - lr_t * wd)
+    exp_avg.lerp_(grad, 1 - beta1)
+    exp_avg_sq.lerp_(grad.square(), 1 - beta2)
+    bias1 = 1 - beta1**step_t
+    bias2 = 1 - beta2**step_t
+    denom = (exp_avg_sq / bias2).sqrt() + eps
+    step_size = lr_t / bias1
+    p.sub_((step_size * (exp_avg / denom)).to(p.dtype))
+
+
+@torch.compile(backend="tpu", dynamic=False)
 def muon_step_fused(
     stacked_grads,
     stacked_params,
     momentum_buffer,
     second_momentum_buffer,
-    momentum,
-    lr,
-    wd,
+    momentum_t,
+    lr_t,
+    wd_t,
     beta2,
     ns_steps,
     red_dim,
 ):
     # Nesterov momentum
-    momentum_buffer.lerp_(stacked_grads, 1 - momentum)
-    g = stacked_grads.lerp_(momentum_buffer, momentum)
+    momentum_buffer.lerp_(stacked_grads, 1 - momentum_t)
+    g = stacked_grads.lerp_(momentum_buffer, momentum_t)
     # Polar express orthogonalization
     X = g.float()
     X = X / (X.norm(dim=(-2, -1), keepdim=True) * 1.02 + 1e-6)
@@ -420,7 +435,7 @@ def muon_step_fused(
     g = g * final_scale.to(g.dtype)
     # Cautious weight decay + parameter update
     mask = (g * stacked_params) >= 0
-    stacked_params.sub_(lr * g + lr * wd * stacked_params * mask)
+    stacked_params.sub_(lr_t * g + (lr_t * wd_t) * stacked_params * mask)
 
 
 class MuonAdamW(torch.optim.Optimizer):
@@ -440,13 +455,15 @@ class MuonAdamW(torch.optim.Optimizer):
                 state["exp_avg"] = torch.zeros_like(p, dtype=torch.float32)
                 state["exp_avg_sq"] = torch.zeros_like(p, dtype=torch.float32)
             state["step"] += 1
+            step_t = torch.tensor(state["step"], dtype=torch.float32, device=p.device)
+            lr_t = torch.tensor(group["lr"], dtype=torch.float32, device=p.device)
             adamw_step_fused(
                 p,
                 grad,
                 state["exp_avg"],
                 state["exp_avg_sq"],
-                state["step"],
-                group["lr"],
+                step_t,
+                lr_t,
                 group["betas"][0],
                 group["betas"][1],
                 group["eps"],
@@ -478,14 +495,17 @@ class MuonAdamW(torch.optim.Optimizer):
         stacked_grads = torch.stack([p.grad for p in params])
         stacked_params = torch.stack(params)
         lr = group["lr"] * max(1.0, shape[-2] / shape[-1]) ** 0.5
+        momentum_t = torch.tensor(group["momentum"], dtype=dtype, device=device)
+        lr_t = torch.tensor(lr, dtype=dtype, device=device)
+        wd_t = torch.tensor(group["weight_decay"], dtype=dtype, device=device)
         muon_step_fused(
             stacked_grads,
             stacked_params,
             state["momentum_buffer"],
             state["second_momentum_buffer"],
-            group["momentum"],
-            lr,
-            group["weight_decay"],
+            momentum_t,
+            lr_t,
+            wd_t,
             group["beta2"] if group["beta2"] is not None else 0.0,
             group["ns_steps"],
             red_dim,
@@ -640,10 +660,13 @@ def get_weight_decay(progress):
 smooth_train_loss = 0
 total_training_time = 0
 step = 0
+t_last_sync = None
 
 while True:
-    torch.accelerator.synchronize()
-    t0 = time.time()
+    if step <= 10:
+        torch.accelerator.synchronize()
+        t0 = time.time()
+
     for micro_step in range(grad_accum_steps):
         with autocast_ctx:
             loss = model(x, y)
@@ -653,7 +676,11 @@ while True:
         x, y, epoch = next(train_loader)
 
     # Progress and schedules
-    progress = min(total_training_time / TIME_BUDGET, 1.0)
+    if step > 10 and t_last_sync is not None:
+        est_elapsed = total_training_time + (time.time() - t_last_sync)
+    else:
+        est_elapsed = total_training_time
+    progress = min(est_elapsed / TIME_BUDGET, 1.0)
     lrm = get_lr_multiplier(progress)
     muon_momentum = get_muon_momentum(step)
     muon_weight_decay = get_weight_decay(progress)
@@ -666,36 +693,45 @@ while True:
     optimizer.step()
     model.zero_grad(set_to_none=True)
 
-    train_loss_f = train_loss.item()
-
-    # Fast fail: abort if loss is exploding or NaN
-    if math.isnan(train_loss_f) or train_loss_f > 100:
-        print("FAIL")
-        sys.exit(1)
-
-    torch.accelerator.synchronize()
-    t1 = time.time()
-    dt = t1 - t0
-
-    if step > 10:
-        total_training_time += dt
-
-    # Logging
-    ema_beta = 0.9
-    smooth_train_loss = ema_beta * smooth_train_loss + (1 - ema_beta) * train_loss_f
-    debiased_smooth_loss = smooth_train_loss / (1 - ema_beta ** (step + 1))
-    pct_done = 100 * progress
-    tok_per_sec = int(TOTAL_BATCH_SIZE / dt) if dt > 0 else 0
-    mfu = (
-        100 * num_flops_per_token * TOTAL_BATCH_SIZE / dt / PEAK_FLOPS if dt > 0 else 0
-    )
-    remaining = max(0, TIME_BUDGET - total_training_time)
-
-    print(
-        f"\rstep {step:05d} ({pct_done:.1f}%) | loss: {debiased_smooth_loss:.6f} | lrm: {lrm:.2f} | dt: {dt * 1000:.0f}ms | tok/sec: {tok_per_sec:,} | mfu: {mfu:.1f}% | epoch: {epoch} | remaining: {remaining:.0f}s    ",
-        end="",
-        flush=True,
-    )
+    if step <= 10:
+        train_loss_f = train_loss.item()
+        if math.isnan(train_loss_f) or train_loss_f > 100:
+            print("FAIL")
+            sys.exit(1)
+        torch.accelerator.synchronize()
+        t1 = time.time()
+        dt = t1 - t0
+        if step == 10:
+            t_last_sync = t1
+        ema_beta = 0.9
+        smooth_train_loss = ema_beta * smooth_train_loss + (1 - ema_beta) * train_loss_f
+    elif step % 20 == 0 or est_elapsed >= TIME_BUDGET:
+        train_loss_f = train_loss.item()
+        if math.isnan(train_loss_f) or train_loss_f > 100:
+            print("FAIL")
+            sys.exit(1)
+        torch.accelerator.synchronize()
+        t_now = time.time()
+        chunk_dt = t_now - t_last_sync
+        total_training_time += chunk_dt
+        t_last_sync = t_now
+        dt = chunk_dt / 20.0
+        ema_beta = 0.9
+        smooth_train_loss = ema_beta * smooth_train_loss + (1 - ema_beta) * train_loss_f
+        debiased_smooth_loss = smooth_train_loss / (1 - ema_beta ** (step + 1))
+        pct_done = 100 * min(total_training_time / TIME_BUDGET, 1.0)
+        tok_per_sec = int(TOTAL_BATCH_SIZE / dt) if dt > 0 else 0
+        mfu = (
+            100 * num_flops_per_token * TOTAL_BATCH_SIZE / dt / PEAK_FLOPS
+            if dt > 0
+            else 0
+        )
+        remaining = max(0, TIME_BUDGET - total_training_time)
+        print(
+            f"\rstep {step:05d} ({pct_done:.1f}%) | loss: {debiased_smooth_loss:.6f} | lrm: {lrm:.2f} | dt: {dt * 1000:.0f}ms | tok/sec: {tok_per_sec:,} | mfu: {mfu:.1f}% | epoch: {epoch} | remaining: {remaining:.0f}s    ",
+            end="",
+            flush=True,
+        )
 
     step += 1
 

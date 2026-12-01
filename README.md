@@ -4,6 +4,8 @@
 
 The idea: give an AI agent a small but real LLM training setup and let it experiment autonomously overnight. It modifies the code, trains for 5 minutes, checks if the result improved, keeps or discards, and repeats. You wake up in the morning to a log of experiments and (hopefully) a better model. The training code here is a simplified single-accelerator implementation of [nanochat](https://github.com/karpathy/nanochat). The core idea is that you're not touching any of the Python files like you normally would as a researcher. Instead, you are programming the `program.md` Markdown file that provides context to the AI agents and sets up your autonomous research org.
 
+**I wrote a blog post about the release of TorchTPU and this project, check out [Native PyTorch on TPUs Is Finally Here: A Practical Guide to TorchTPU](https://dimitreoliveira.medium.com/native-pytorch-on-tpus-is-finally-here-a-practical-guide-to-torchtpu-3e62d69091d1?sharedUserId=dimitreoliveira)**
+
 ## Unified PyTorch on TPU with TorchTPU
 
 Previously, running `autoresearch` across hardware and frameworks required maintaining multiple separate training scripts (`train_gpu_pytorch.py`, `train_tpu_pytorch.py` with legacy `torch_xla`, and `train_tpu_jax.py` in JAX/Flax). With the release of **[TorchTPU (`torch_tpu`)](https://github.com/google-pytorch/torch_tpu)**, Google Cloud TPUs are supported as a native PyTorch backend (`torch.device("tpu")`).

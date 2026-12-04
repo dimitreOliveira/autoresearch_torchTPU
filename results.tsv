@@ -1,0 +1,4 @@
+commit	val_bpb	memory_gb	status	description
+f6919bd	1.333126	15.7	keep	baseline
+59117ee	1.153286	15.7	keep	Reduce `TOTAL_BATCH_SIZE` from 2**19 (~524K) to 2**17 (~131K) to increase the number of optimizer up
+3b358a2	1.137438	14.5	keep	Further reduce `TOTAL_BATCH_SIZE` to `2**15` (32,768 tokens, eliminating gradient accumulation entir
